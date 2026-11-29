@@ -102,18 +102,19 @@ def editor(store, metric, metrics, revision):
 
 
 @st.fragment(run_every='3s')
+def watch_replay(store):
+    state = runtime().state(store)
+    if not state or state['future'].done():
+        st.rerun()
+    st.info('Пересчёт: ' + state['progress'])
+
+
 def progress_panel(store):
-    instance = runtime()
-    state = instance.state(store)
+    state = runtime().state(store)
     if state and not state['future'].done():
-        st.info('Пересчёт: ' + state['progress'])
+        watch_replay(store)
     elif state and state['error']:
         st.error(state['error'])
-    elif state and state['result'] is not None:
-        stamp = (state['revision'], state['result']['finished_at'])
-        if st.session_state.get('rendered_replay') != stamp:
-            st.session_state['rendered_replay'] = stamp
-            st.rerun(scope='app')
 
 
 def display_labels(series):

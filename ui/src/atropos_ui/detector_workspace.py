@@ -1,6 +1,7 @@
 """Set-first detector attachment and evaluation UI."""
 import copy
 import re
+from datetime import UTC, datetime
 from uuid import uuid4
 
 import streamlit as st
@@ -17,6 +18,7 @@ from atropos_ui.set_widgets import (
     select_names,
     show_result,
 )
+from atropos_ui.time_ranges import TimeRange, format_bounds
 
 
 def attach_detectors(item, metrics, selected, kinds, peers):
@@ -48,7 +50,8 @@ def attach_detectors(item, metrics, selected, kinds, peers):
 
 
 def binding_editor(store, workspace, revision, item):
-    metrics = member_metrics(workspace, item)
+    member_ids = {member['metric_id'] for member in item['members']}
+    metrics = [metric for metric in member_metrics(workspace, item) if metric['id'] in member_ids]
     options = [{'id': m['id'], 'name': m['name']} for m in metrics]
     selected = select_names(options, key='attach_' + item['id'], label='Метрики для детекторов')
     kinds = st.multiselect('Детекторы для прикрепления', list(DETECTORS), key='attach_kinds_' + item['id'])
@@ -108,23 +111,33 @@ def binding_editor(store, workspace, revision, item):
 
 
 @st.fragment(run_every='3s')
-def results_panel(store, workspace, item):
+def watch_calculation(store, set_id):
     try:
-        instance = set_runtime()
-        state = instance.state(store, item['id'])
-        if state and state['running']:
-            st.info(state['progress'])
-        elif state and state['error']:
-            st.error(state['error'])
-        result = instance.result(store, item['id'])
-        if result:
-            options = entity_options(workspace, item)
-            chosen = select_names(options, key='calculated_' + item['id'], allow_all=True)
-            show_result(store, result, chosen, key='set_result_' + item['id'])
-            with st.expander('Параметры последнего расчёта'):
-                metadata_panel(result)
+        state = set_runtime().state(store, set_id)
+        if not state or not state['running']:
+            st.rerun()
+        st.info(state['progress'])
     except (ApiError, ValueError) as exc:
         st.error(str(exc))
+
+
+def results_panel(store, workspace, item, result, state):
+    if state and (state['running'] or state['error']):
+        if state.get('bounds_ns'):
+            period = format_bounds([stamp / 1e9 for stamp in state['bounds_ns']], 'Europe/Moscow')
+            st.caption('Период запроса · ' + period + ' · МСК')
+        if state['running']:
+            watch_calculation(store, item['id'])
+        else:
+            st.error(state['error'])
+        if result:
+            st.caption('Ниже показан предыдущий успешный расчёт.')
+    if result:
+        options = entity_options(workspace, item)
+        chosen = select_names(options, key='calculated_' + item['id'], allow_all=True)
+        show_result(store, result, chosen, key='set_result_' + item['id'])
+        with st.expander('Параметры последнего расчёта'):
+            metadata_panel(result)
 
 
 def render(store):
@@ -138,21 +151,33 @@ def render(store):
     st.subheader('Метрики и детекторы сета')
     binding_editor(store, workspace, revision, item)
     st.subheader('Применить детекторы')
-    mode = st.radio('Данные для расчёта', ['Окно из источников', 'Сохранённые серии'], horizontal=True)
+    instance = set_runtime()
+    try:
+        result = instance.result(store, uid)
+        state = instance.state(store, uid)
+    except (ApiError, ValueError) as exc:
+        st.error(str(exc))
+        return
+    prefix = 'detectors_set_window_' + uid
+    if prefix + '_time_range' not in st.session_state and result and result.get('bounds_ns'):
+        first, last = (datetime.fromtimestamp(stamp / 1e9, UTC).isoformat() for stamp in result['bounds_ns'])
+        st.session_state[prefix + '_time_range'] = TimeRange(first, last, mode='absolute')
+    mode = st.radio('Данные для расчёта', ['Окно из источников', 'Сохранённые серии'],
+                    horizontal=True, key='detectors_set_mode_' + uid)
     if mode == 'Окно из источников':
         minimum = max((s.get('min_interval_seconds', 1) for s in workspace.get('sources', [])
                        if s['id'] in {m['datasource_id'] for m in member_metrics(workspace, item)}), default=1)
-        selection, step = time_window('detectors_set_window', minimum_step=minimum, fixed=True)
+        selection, step = time_window(prefix, minimum_step=minimum, fixed=True)
     else:
         st.caption('Используется последний сохранённый в PostgreSQL набор исходных серий этого сета. '
                    'Источники не запрашиваются. Можно применить вновь прикреплённые детекторы.')
         selection, step = None, 30
-    if st.button('Рассчитать сет', type='primary'):
+    if st.button('Рассчитать сет', type='primary', disabled=bool(state and state['running'])):
         try:
             first, last = selection.resolve() if selection else (0, 1)
-            if not set_runtime().start(store, uid, int(round(first * 1e9)), int(round(last * 1e9)), step,
-                                       'source' if selection else 'saved'):
-                st.info('Расчёт этого сета уже выполняется.')
+            instance.start(store, uid, int(round(first * 1e9)), int(round(last * 1e9)), step,
+                           'source' if selection else 'saved')
+            st.rerun()
         except (ApiError, ValueError) as exc:
             st.error(str(exc))
-    results_panel(store, workspace, item)
+    results_panel(store, workspace, item, result, state)

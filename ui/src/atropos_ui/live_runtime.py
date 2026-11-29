@@ -14,6 +14,7 @@ import pandas as pd
 from atropos_ui.detector_runtime import detector, replay
 from atropos_ui.metric_reader import read_metric_window
 from atropos_ui.resource_limits import limit
+from atropos_ui.second_layer import add_reaction, input_signature
 from atropos_ui.service_api import (
     catalog_metrics,
     collect_components,
@@ -39,6 +40,9 @@ def prepare_set(workspace, set_id):
     members = {m['metric_id']: m for m in item['members']}
     required = set(members) | {p for m in members.values() for p in m['peers']
                                if any(b['kind'] == 'Correlation' for b in detector_instances(m['detectors']))}
+    layer = item.get('second_layer')
+    if layer:
+        required.update(feature['metric_id'] for feature in layer['inputs'])
     metrics = []
     for metric in available:
         if metric['id'] not in required:
@@ -54,6 +58,13 @@ def prepare_set(workspace, set_id):
     # Discovery counts and the historical replay's detector bindings do not affect this set.
     signature = {'set': item, 'sources': sources, 'metrics': [
         {k: v for k, v in m.items() if k != 'series'} for m in metrics]}
+    if layer:
+        layer = {**layer, 'signature': input_signature(layer, metrics, sources)}
+        model = workspace.get('second_layer_models', {}).get(set_id)
+        if model and model['signature'] == layer['signature']:
+            layer['model'] = model
+        plan['second_layer'] = layer
+        signature['second_layer_model'] = layer.get('model', {}).get('id')
     fingerprint = hashlib.sha256(json.dumps(signature, sort_keys=True, allow_nan=False).encode()).hexdigest()
     return item, plan, fingerprint
 
@@ -186,6 +197,9 @@ class LiveRuntime:
     def start(self, store, set_id):
         workspace, revision = store.snapshot()
         item, plan, fingerprint = prepare_set(workspace, set_id)
+        layer = plan.get('second_layer')
+        if layer and not layer.get('model') and not any(member['detectors'] for member in item['members']):
+            raise ValueError('Сначала обучите второй слой на вкладке «Аномалии».')
         window_bounds(item, self.clock())
         for member in item['members']:
             detector_instances(member['detectors'])
@@ -356,6 +370,7 @@ class LiveRuntime:
 
         try:
             result = replay(WindowStore(session['plan']), progress, reader=reader, streams=session['streams'])
+            add_reaction(result, session['plan'].get('second_layer'), session['set']['id'])
             result['session_id'] = session['id']
             result['configuration_fingerprint'] = session['fingerprint']
             with self.lock:

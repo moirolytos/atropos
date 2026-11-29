@@ -5,7 +5,7 @@ import plotly.graph_objects as go
 SOURCE_COLORS = ('#2563eb', '#0284c7', '#4f46e5', '#0e7490')
 REACTION_COLORS = {'CUSUM': '#dc2626', 'Trend': '#16a34a', 'MAD': '#d97706',
                    'SSA': '#9333ea', 'ACF': '#b45309', 'Correlation': '#db2777',
-                   'PredictionInterval': '#7c3aed', 'RuntimeTrend': '#65a30d'}
+                   'PredictionInterval': '#7c3aed', 'RuntimeTrend': '#65a30d', 'SecondLayer': '#0e7490'}
 DASHES = ('solid', 'dash', 'dot', 'dashdot')
 
 

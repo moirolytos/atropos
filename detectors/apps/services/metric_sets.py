@@ -54,15 +54,16 @@ def normalize_time(expression):
 
 
 def validate_metric_set(item, metrics):
-    if not isinstance(item, dict) or set(item) != {'id', 'name', 'start', 'end', 'refresh_seconds', 'members'}:
+    fields = {'id', 'name', 'start', 'end', 'refresh_seconds', 'members'}
+    if not isinstance(item, dict) or not fields <= set(item) <= fields | {'second_layer'}:
         raise ValueError('Некорректная конфигурация сета.')
     if any(not isinstance(item[k], str) or not item[k].strip() or len(item[k]) > 160 for k in ('id', 'name')):
         raise ValueError('Укажите ID и имя сета длиной до 160 символов.')
     interval = item['refresh_seconds']
     if type(interval) not in (int, float) or not math.isfinite(interval) or interval < 1:
         raise ValueError('Интервал обновления должен быть не меньше 1 секунды.')
-    if not isinstance(item['members'], list) or not item['members']:
-        raise ValueError('Добавьте в сет хотя бы одну метрику.')
+    if not isinstance(item['members'], list) or not (item['members'] or 'second_layer' in item):
+        raise ValueError('Добавьте обычную метрику или настройте входы второго слоя.')
     known, seen, reaction_names = {m['id'] for m in metrics}, set(), set()
     for member in item['members']:
         if not isinstance(member, dict) or set(member) != {'metric_id', 'detectors', 'peers'}:
@@ -84,6 +85,30 @@ def validate_metric_set(item, metrics):
                 or len(set(peers)) != len(peers)):
             raise ValueError('Связанные метрики сета не принадлежат этой учётке или повторяются.')
     result = copy.deepcopy(item)
+    if 'second_layer' in item:
+        layer = item['second_layer']
+        if not isinstance(layer, dict) or set(layer) != {'name', 'inputs', 'threshold'}:
+            raise ValueError('Укажите имя, входы и порог второго слоя.')
+        name, inputs, threshold = layer['name'], layer['inputs'], layer['threshold']
+        if (not isinstance(name, str) or not re.fullmatch(r'[a-zA-Z_][a-zA-Z0-9_]{0,100}', name)
+                or name in reaction_names or name in {m['name'] for m in metrics}):
+            raise ValueError('Укажите уникальное имя реакции второго слоя из латинских букв, цифр и подчёркиваний.')
+        if type(threshold) not in (int, float) or not 0 < threshold < 1:
+            raise ValueError('Порог второго слоя должен быть между 0 и 1.')
+        if not isinstance(inputs, list) or not 2 <= len(inputs) <= 16:
+            raise ValueError('Выберите от 2 до 16 входных рядов второго слоя.')
+        selectors = set()
+        for feature in inputs:
+            if (not isinstance(feature, dict) or set(feature) != {'metric_id', 'labels'}
+                    or not isinstance(feature['metric_id'], str) or feature['metric_id'] not in known
+                    or not isinstance(feature['labels'], dict) or not all(
+                        isinstance(k, str) and k and isinstance(v, str) for k, v in feature['labels'].items()
+                    )):
+                raise ValueError('Для каждого входа выберите метрику из каталога и укажите строковые лейблы.')
+            selector = feature['metric_id'], tuple(sorted(feature['labels'].items()))
+            if selector in selectors:
+                raise ValueError('Входные ряды второго слоя должны различаться.')
+            selectors.add(selector)
     result.update(name=item['name'].strip(), start=normalize_time(item['start']), end=normalize_time(item['end']))
     try:
         json.dumps(result, allow_nan=False)

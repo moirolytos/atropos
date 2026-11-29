@@ -101,7 +101,8 @@ def correlation(parameters, all_series, *, streams=None, stream_id=None):
     return {'status': 'ok' if any(s['ready_points'] for s in outputs) else 'warmup', 'series': outputs}
 
 
-def replay(store, progress=lambda text: None, *, reader=read_source, streams=None):
+def replay(store, progress=lambda text: None, *, reader=read_source, streams=None,
+           missing_message='Исходная метрика больше не содержит данных.'):
     workspace, revision = store.snapshot()
     metrics = workspace.get('metrics', [])
     result = {'run_id': uuid4().hex, 'revision': revision, 'started_at': time.time(), 'metrics': {}, 'warnings': [],
@@ -125,7 +126,7 @@ def replay(store, progress=lambda text: None, *, reader=read_source, streams=Non
         output = result['metrics'][uid] = {'name': metric['name'], 'series': [], 'detectors': {}}
         output.update({k: metric[k] for k in ('datasource_id', 'measurement', 'field', 'query', 'kind') if k in metric})
         if uid not in raw:
-            output.update(status='error', message=source_errors.get(metric['datasource_id'], 'Исходная метрика больше не содержит данных.'))
+            output.update(status='error', message=source_errors.get(metric['datasource_id'], missing_message))
             continue
         series = raw[uid]['series']
         keys = [json.dumps(labels_for(metric, s['labels']), sort_keys=True) for s in series]

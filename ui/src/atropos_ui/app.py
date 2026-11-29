@@ -7,6 +7,7 @@ from atropos_ui.clients import ApiError
 from atropos_ui.context import context
 from atropos_ui.pages import (
     account,
+    anomalies,
     catalog,
     datasources,
     detectors,
@@ -50,6 +51,7 @@ def main():
         st.Page(partial(detectors.render, ctx), title="Детекторы", icon="🧪", url_path="detectors"),
         st.Page(partial(monitoring.render, ctx), title="Мониторинг реакций", icon="📊", url_path="monitoring"),
         st.Page(partial(live.render, ctx), title="Рантайм реакций", icon="▶️", url_path="runtime"),
+        st.Page(partial(anomalies.render, ctx), title="Аномалии", icon="🔔", url_path="anomalies"),
         st.Page(partial(account.render, ctx), title="Настройки учётки", icon="⚙️", url_path="account"),
     ]
     try:

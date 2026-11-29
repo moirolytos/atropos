@@ -452,7 +452,7 @@ class CusumDetector(Detector):
         if min_reference_samples > reference_window:
             raise ValueError('min_reference_samples must be <= reference_window')
         if inertia_window is None:
-            inertia_window = 20 * int(window)
+            inertia_window = 15 * int(window)
         if (isinstance(inertia_window, bool) or not isinstance(inertia_window, Integral)
                 or inertia_window < window):
             raise ValueError('inertia_window must be an integer >= window')

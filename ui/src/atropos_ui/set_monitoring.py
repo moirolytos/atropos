@@ -5,7 +5,8 @@ import streamlit as st
 
 from atropos_ui.clients import ApiError
 from atropos_ui.components import time_window
-from atropos_ui.service_api import AccountStore
+from atropos_ui.pages.monitoring import export_panel, reaction_chart
+from atropos_ui.service_api import AccountStore, aggregate_components, select_components
 from atropos_ui.set_ui import set_runtime
 from atropos_ui.set_widgets import (
     entity_options,
@@ -13,6 +14,41 @@ from atropos_ui.set_widgets import (
     select_names,
     show_result,
 )
+
+
+def show_reaction_summary(store, components, revision, *, key):
+    st.subheader('Сумма реакций по лейблам')
+    if not components:
+        st.info('Для суммы выберите реакции детекторов.')
+        return
+    tags = sorted({tag for c in components for source in c['sources'] for tag in source['labels']})
+    detectors = sorted({component['detector'] for component in components})
+    preferred_tag = 'service' if 'service' in tags else (tags[0] if tags else None)
+    left, right = st.columns([1, 2])
+    label = left.selectbox('Лейбл', [None, *tags], index=tags.index('service') + 1 if 'service' in tags else 0,
+                           format_func=lambda tag: 'Все лейблы' if tag is None else tag, key=key + '_label')
+    pattern = right.text_input('Регулярное выражение', value='.+', disabled=label is None,
+                               help='Полное совпадение со значением выбранного лейбла.', key=key + '_pattern')
+    left, right = st.columns([2, 1])
+    kinds = left.multiselect('Детекторы', detectors, default=detectors, key=key + '_detectors')
+    grouping = right.multiselect('Группировка', list(dict.fromkeys([*tags, 'detector'])),
+                                 default=[preferred_tag] if preferred_tag else [], key=key + '_grouping',
+                                 help='Выберите лейблы для суммы. Добавьте detector, чтобы разделить алгоритмы.')
+    try:
+        chosen = select_components(components, label_regex={label: pattern} if label else None, detectors=kinds)
+    except ValueError as exc:
+        st.error(str(exc))
+        return
+    if not chosen:
+        st.info('Нет реакций с выбранными лейблами и детекторами.')
+        return
+    groups = aggregate_components(chosen, grouping)
+    series_count = len({source['source_series_id'] for c in chosen for source in c['sources']})
+    st.caption(f'Исходных рядов — {series_count}. Компонентов реакций — {len(chosen)}.')
+    st.plotly_chart(reaction_chart(groups), use_container_width=True, key=key + '_chart')
+    if not any(any(score is not None for score in group['scores']) for group in groups):
+        st.info('Все выбранные детекторы ещё прогреваются.')
+    export_panel(store, groups, chosen, revision, key=key + '_export')
 
 
 def render(ctx):
@@ -59,7 +95,10 @@ def render(ctx):
             elif state and state['error']:
                 st.error(state['error'])
             result = instance.result(store, uid)
-            show_result(store, result, selected, key='monitor_set_' + uid)
+            show_result(store, result, selected, key='monitor_set_' + uid,
+                        reaction_summary=lambda components, revision: show_reaction_summary(
+                            store, components, revision, key='monitor_summary_' + uid,
+                        ))
         except (ApiError, ValueError) as exc:
             st.error(str(exc))
 

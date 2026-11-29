@@ -12,9 +12,11 @@ from atropos_ui.result_charts import result_figures
 from atropos_ui.service_api import (
     AccountStore,
     catalog_metrics,
+    collect_components,
     definition_id,
     detector_instances,
 )
+from atropos_ui.time_ranges import format_bounds
 
 
 def add_to_set(store, definition):
@@ -45,6 +47,7 @@ def add_to_set(store, definition):
 
 def member_metrics(workspace, item):
     ids = {m['metric_id'] for m in item['members']}
+    ids.update(feature['metric_id'] for feature in item.get('second_layer', {}).get('inputs', []))
     return [m for m in catalog_metrics(workspace) if m['id'] in ids]
 
 
@@ -56,6 +59,9 @@ def entity_options(workspace, item):
         for binding in detector_instances(member['detectors']):
             name = binding['name'] if binding['id'] != binding['kind'] else metric['name'] + '_' + binding['kind']
             result.append({'id': 'r:' + metric['id'] + ':' + binding['id'], 'name': name, 'kind': 'Реакция'})
+    if item.get('second_layer'):
+        result.append({'id': 'r:second_layer:' + item['id'] + ':SecondLayer',
+                       'name': item['second_layer']['name'], 'kind': 'Реакция'})
     return result
 
 
@@ -97,7 +103,7 @@ def select_names(options, *, key, label='Элементы сета', allow_all=F
     return matches
 
 
-def show_result(store, result, selected=None, *, key):
+def show_result(store, result, selected=None, *, key, reaction_summary=None):
     if not result:
         st.info('Нет сохранённого расчёта для этого сета.')
         return
@@ -106,10 +112,11 @@ def show_result(store, result, selected=None, *, key):
     if result.get('configuration_fingerprint') != current:
         st.warning('Состав сета, метрики или детекторы изменились. Показан предыдущий расчёт; рассчитайте сет заново.')
     st.caption('Расчёт: ' + str(pd.to_datetime(result['finished_at'], unit='s', utc=True).tz_convert('Europe/Moscow')))
-    if result.get('bounds_ns'):
-        first, last = (str(pd.Timestamp(t, unit='ns', tz='UTC').tz_convert('Europe/Moscow'))
-                       for t in result['bounds_ns'])
-        st.caption(first + ' → ' + last)
+    bounds = result.get('bounds_ns')
+    if bounds:
+        st.caption('Период графика · ' + format_bounds([stamp / 1e9 for stamp in bounds], 'Europe/Moscow') + ' · МСК')
+    if result.get('second_layer_error'):
+        st.warning(result['second_layer_error'])
     for metric in result['metrics'].values():
         for output in metric['detectors'].values():
             if output.get('message'):
@@ -126,7 +133,8 @@ def show_result(store, result, selected=None, *, key):
                 ready = sum(value is not None for series in output['series'] for value in series['scores'])
                 st.info(name + f': готовых оценок {ready} из {points}. '
                         'Одиночная оценка показана точкой; пропуски — отсутствие рассчитанной реакции.')
-    entities = result_entities(result)
+    components = collect_components(result)[0] if reaction_summary is not None else None
+    entities = result_entities(result, components=components)
     if selected is not None:
         chosen = set(selected)
         chosen.update(k for e in entities if e['key'] in selected for k in e.get('source_keys', []))
@@ -142,7 +150,12 @@ def show_result(store, result, selected=None, *, key):
     if len(entities) > 200:
         st.warning('Найдено больше 200 рядов. Уточните выбор метрик или фильтр тегов для отображения и экспорта.')
         return
-    for kind, title, chart in result_figures(entities, bounds_ns=result.get('bounds_ns'), key=key):
+    if reaction_summary is not None:
+        component_ids = {e['component_id'] for e in entities if e['kind'] == 'reaction'}
+        reaction_summary([c for c in components if c['id'] in component_ids], result['revision'])
+    # Keep zoom for a refreshed result of the same window, reset it for a new window.
+    chart_revision = key + '_' + '_'.join(map(str, bounds or ()))
+    for kind, title, chart in result_figures(entities, bounds_ns=bounds, key=chart_revision):
         st.subheader(title)
         st.plotly_chart(chart, use_container_width=True, key=key + '_' + kind)
     if not entities:

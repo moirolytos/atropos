@@ -11,6 +11,7 @@ from atropos_ui.detector_runtime import DETECTORS
 from atropos_ui.live_runtime import display_time, window_bounds
 from atropos_ui.live_ui import live_runtime
 from atropos_ui.run_info import metadata_panel
+from atropos_ui.second_layer_ui import configure_second_layer
 from atropos_ui.service_api import (
     AccountStore,
     catalog_metrics,
@@ -61,8 +62,11 @@ def set_editor(store, workspace, revision):
                                for uid in selected_metrics]
                 else:
                     members = json.loads(members_json)
-                saved = validate_metric_set({'id': selected or uuid4().hex, 'name': name, 'start': start,
-                    'end': end, 'refresh_seconds': interval, 'members': members}, list(metrics.values()))
+                draft = {'id': selected or uuid4().hex, 'name': name, 'start': start,
+                         'end': end, 'refresh_seconds': interval, 'members': members}
+                if 'second_layer' in item:
+                    draft['second_layer'] = item['second_layer']
+                saved = validate_metric_set(draft, list(metrics.values()))
                 window_bounds(saved, pd.Timestamp.now(tz='UTC').timestamp())
                 for member in saved['members']:
                     detector_instances(member['detectors'])
@@ -89,10 +93,14 @@ def history_chart(data):
             y=source['values'], mode='lines', name=source['name'] + ' · ' + json.dumps(source['labels'], ensure_ascii=False)),
             row=1, col=1)
     for component in data['components']:
+        name = component['name'] if component['detector'] == 'SecondLayer' else component['detector']
         figure.add_trace(go.Scattergl(x=pd.to_datetime(component['times'], unit='ns', utc=True).tz_convert('Europe/Moscow'),
             y=component['scores'], mode='lines', connectgaps=False,
-            name=component['detector'] + ' · ' + ' ↔ '.join(s['name'] + ' ' + json.dumps(s['labels'], ensure_ascii=False)
-                                                         for s in component['sources'])), row=2, col=1)
+            name=name + ' · ' + ' ↔ '.join(s['name'] + ' ' + json.dumps(s['labels'], ensure_ascii=False)
+                                          for s in component['sources'])), row=2, col=1)
+        if component['detector'] == 'SecondLayer':
+            figure.add_hline(y=component['parameters']['threshold'], line_dash='dash',
+                             annotation_text='Порог ' + name, row=2, col=1)
     figure.update_layout(height=700, hovermode='x unified', uirevision='live-history',
                          legend=dict(itemclick='toggle', itemdoubleclick='toggleothers'))
     figure.update_yaxes(title_text='Значение', row=1, col=1)
@@ -182,7 +190,11 @@ def render(ctx):
         sessions_panel(store)
         return
     with st.expander('Настройка сетов', expanded=not workspace.get('metric_sets')):
-        set_editor(store, workspace, revision)
+        ordinary, second = st.tabs(['Обычные детекторы', 'Второй слой'])
+        with ordinary:
+            set_editor(store, workspace, revision)
+        with second:
+            configure_second_layer(store, workspace, revision)
     sets = {s['id']: s for s in workspace.get('metric_sets', [])}
     chosen = st.multiselect('Сеты для запуска', list(sets), format_func=lambda uid: sets[uid]['name'])
     if st.button('Запустить выбранные сеты', type='primary', disabled=not chosen):

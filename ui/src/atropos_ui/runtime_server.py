@@ -28,6 +28,7 @@ from atropos_ui.set_runtime import SetRuntime
 LOG = logging.getLogger('atropos.runtime')
 OPERATIONS = {
     'sets': {'start': {'set_id', 'start_ns', 'end_ns', 'step', 'mode'},
+             'train': {'set_id', 'start_ns', 'end_ns', 'step', 'anomaly_ids'},
              'state': {'set_id'}, 'result': {'set_id'}},
     'replay': {'start': set(), 'state': set(), 'result': set()},
     'live': {'start': {'set_id'}, 'stop': {'session_id'}, 'stop_set': {'set_id'},

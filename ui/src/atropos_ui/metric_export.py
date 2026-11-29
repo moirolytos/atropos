@@ -13,13 +13,14 @@ from atropos_ui.reaction_export import _escape
 from atropos_ui.service_api import collect_components
 
 
-def result_entities(result):
+def result_entities(result, *, components=None):
     entities = []
     for uid, metric in result['metrics'].items():
         for series in metric['series']:
             entities.append({'key': 'm:' + uid, 'name': metric['name'], 'kind': 'metric',
                              'labels': json.loads(series['label']), 'times': series['times'], 'values': series['values']})
-    components, _ = collect_components(result)
+    if components is None:
+        components, _ = collect_components(result)
     for component in components:
         labels = dict(component['sources'][0]['labels']) if len(component['sources']) == 1 else {
             'sources': json.dumps(component['sources'], ensure_ascii=False, sort_keys=True)}
@@ -32,6 +33,7 @@ def result_entities(result):
             labels[key] = value
         entities.append({'key': 'r:' + component['owner_metric_id'] + ':' + component['instance_id'],
                          'name': component['name'], 'kind': 'reaction', 'labels': labels,
+                         'component_id': component['id'],
                          'source_keys': ['m:' + s['metric_id'] for s in component['sources']],
                          'times': component['times'], 'values': component['scores']})
     return entities

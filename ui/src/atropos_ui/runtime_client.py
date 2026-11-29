@@ -86,6 +86,10 @@ class RemoteSetRuntime(RuntimeClient):
     def start(self, store, set_id, start_ns, end_ns, step, mode='source'):
         return self.call(store, 'start', set_id=set_id, start_ns=start_ns, end_ns=end_ns, step=step, mode=mode)
 
+    def train(self, store, set_id, start_ns, end_ns, step, anomaly_ids):
+        return self.call(store, 'train', set_id=set_id, start_ns=start_ns, end_ns=end_ns, step=step,
+                         anomaly_ids=anomaly_ids)
+
     def state(self, store, set_id):
         return self.call(store, 'state', set_id=set_id)
 

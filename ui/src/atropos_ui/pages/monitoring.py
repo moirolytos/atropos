@@ -117,20 +117,20 @@ def detail_panel(groups, components, result, grouping):
         st.json(component['sources'])
 
 
-def export_panel(store, groups, components, revision):
+def export_panel(store, groups, components, revision, *, key='monitor'):
     st.download_button('Скачать CSV', csv_export(groups, components), 'atropos-reactions.csv', 'text/csv',
-                       key='monitor_csv')
+                       key=key + '_csv')
     with st.expander('Экспорт в InfluxDB'):
         sources = [s for s in store.sources() if s.kind == 'InfluxDB' and s.influx_version == '2']
         if not sources:
             st.info('Добавьте подключение InfluxDB 2.x на странице «Источники данных».')
             return
-        source = st.selectbox('Подключение для экспорта', sources, format_func=lambda s: s.name)
-        measurement = st.text_input('Имя метрики реакций', 'atropos_detector_reactions')
+        source = st.selectbox('Подключение для экспорта', sources, format_func=lambda s: s.name, key=key + '_target')
+        measurement = st.text_input('Имя метрики реакций', 'atropos_detector_reactions', key=key + '_measurement')
         st.caption('Будут записаны суммы (_sum) и компоненты (_component) текущей выборки. '
                    'Компоненты содержат detector, metric_id и source_series_id. '
                    'Пропуски прогрева остаются в CSV и пропускаются в InfluxDB.')
-        if st.button('Экспортировать реакции в InfluxDB', key='monitor_influx'):
+        if st.button('Экспортировать реакции в InfluxDB', key=key + '_influx'):
             try:
                 if store.snapshot()[1] != revision:
                     raise ValueError('Настройки изменились. Обновите страницу перед экспортом.')

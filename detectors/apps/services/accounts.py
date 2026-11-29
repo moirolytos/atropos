@@ -6,6 +6,7 @@ under a row lock; a replay can only publish against the revision it computed.
 import gzip
 import json
 from dataclasses import asdict
+from datetime import UTC, datetime
 
 from psycopg.types.json import Jsonb
 
@@ -111,6 +112,9 @@ class AccountStore(PostgresConfigRepository):
                         if member['metric_id'] == old:
                             member['metric_id'] = new
                         member['peers'] = [new if uid == old else uid for uid in member['peers']]
+                    for feature in item.get('second_layer', {}).get('inputs', []):
+                        if feature['metric_id'] == old:
+                            feature['metric_id'] = new
             for item in workspace.get('metric_sets', []):
                 try:
                     validate_metric_set(item, catalog_metrics(workspace))
@@ -167,11 +171,71 @@ class AccountStore(PostgresConfigRepository):
             sets = {s['id']: s for s in workspace.get('metric_sets', [])}
             sets[validated['id']] = validated
             workspace['metric_sets'] = list(sets.values())
+            if 'second_layer' not in validated:
+                workspace.get('second_layer_models', {}).pop(validated['id'], None)
         self._edit(change, expected_revision=expected_revision)
 
     def remove_metric_set(self, set_id, *, expected_revision):
         def change(workspace):
             workspace['metric_sets'] = [s for s in workspace.get('metric_sets', []) if s['id'] != set_id]
+            workspace.get('second_layer_models', {}).pop(set_id, None)
+        self._edit(change, expected_revision=expected_revision)
+
+    def save_anomaly_type(self, type_id, name, *, expected_revision):
+        if (not isinstance(type_id, str) or not 1 <= len(type_id) <= 80
+                or not isinstance(name, str) or not 1 <= len(name.strip()) <= 80):
+            raise ValueError('Укажите название типа длиной от 1 до 80 символов.')
+        name = name.strip()
+
+        def change(workspace):
+            types = workspace.setdefault('anomaly_types', {})
+            if any(key != type_id and title.casefold() == name.casefold() for key, title in types.items()):
+                raise ValueError('Тип с таким названием уже есть.')
+            types[type_id] = name
+
+        self._edit(change, expected_revision=expected_revision)
+
+    def remove_anomaly_type(self, type_id, *, expected_revision):
+        def change(workspace):
+            if any(entry.get('type_id') == type_id for entry in workspace.get('anomaly_intervals', {}).values()):
+                raise ValueError('Тип используется в журнале. Сначала измените тип у связанных записей.')
+            workspace.get('anomaly_types', {}).pop(type_id, None)
+
+        self._edit(change, expected_revision=expected_revision)
+
+    def save_anomaly(self, entry, *, expected_revision):
+        fields = {'id', 'title', 'notes', 'start_ns', 'end_ns'}
+        if (not isinstance(entry, dict) or not fields <= set(entry) <= fields | {'type_id'}
+                or not isinstance(entry['id'], str) or not 1 <= len(entry['id']) <= 80
+                or not isinstance(entry['title'], str) or not 1 <= len(entry['title'].strip()) <= 160
+                or not isinstance(entry['notes'], str) or len(entry['notes']) > 8000
+                or type(entry['start_ns']) is not int or type(entry['end_ns']) is not int
+                or not 0 <= entry['start_ns'] < entry['end_ns'] <= 9_223_372_036_854_775_807):
+            raise ValueError('Укажите название и корректный интервал аномалии.')
+
+        def change(workspace):
+            journal = workspace.setdefault('anomaly_intervals', {})
+            timestamp = datetime.now(UTC).isoformat()
+            previous = journal.get(entry['id'], {})
+            type_id = entry.get('type_id', previous.get('type_id'))
+            if type_id is not None and (not isinstance(type_id, str) or type_id not in workspace.get('anomaly_types', {})):
+                raise ValueError('Выберите тип из справочника.')
+            journal[entry['id']] = {**entry, 'title': entry['title'].strip(),
+                                    'type_id': type_id,
+                                    'created_at': previous.get('created_at', timestamp), 'updated_at': timestamp}
+
+        self._edit(change, expected_revision=expected_revision)
+
+    def remove_anomaly(self, entry_id, *, expected_revision):
+        self._edit(lambda workspace: workspace.get('anomaly_intervals', {}).pop(entry_id, None),
+                   expected_revision=expected_revision)
+
+    def save_second_layer_model(self, set_id, model, *, expected_revision):
+        def change(workspace):
+            if not any(item['id'] == set_id and 'second_layer' in item for item in workspace.get('metric_sets', [])):
+                raise ValueError('В этом сете не настроен второй слой.')
+            workspace.setdefault('second_layer_models', {})[set_id] = model
+
         self._edit(change, expected_revision=expected_revision)
 
     def save_set_result(self, set_id, result, *, expected_revision):
@@ -239,8 +303,11 @@ class AccountStore(PostgresConfigRepository):
 
     def remove_metric(self, metric_id, *, expected_revision):
         def change(workspace):
-            if any(member['metric_id'] == metric_id or metric_id in member.get('peers', [])
-                   for item in workspace.get('metric_sets', []) for member in item['members']):
+            if any(
+                any(member['metric_id'] == metric_id or metric_id in member.get('peers', []) for member in item['members'])
+                or any(feature['metric_id'] == metric_id for feature in item.get('second_layer', {}).get('inputs', []))
+                for item in workspace.get('metric_sets', [])
+            ):
                 raise ValueError('Метрика используется в сете. Сначала измените или удалите сет.')
             workspace['metrics'] = [m for m in workspace.get('metrics', []) if m['id'] != metric_id]
             for metric in workspace['metrics']:

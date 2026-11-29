@@ -12,6 +12,7 @@ from atropos_ui.detector_runtime import replay
 from atropos_ui.live_runtime import WindowStore, prepare_set
 from atropos_ui.metric_reader import read_metric_window
 from atropos_ui.resource_limits import limit
+from atropos_ui.second_layer import add_reaction, train
 
 
 def input_signatures(plan):
@@ -36,11 +37,30 @@ class SetRuntime:
     def start(self, store, set_id, start_ns, end_ns, step, mode='source'):
         if mode not in {'source', 'saved'}:
             raise ValueError('Выберите источник данных или сохранённые серии.')
+        return self._start(store, set_id, start_ns, end_ns, step, mode=mode)
+
+    def train(self, store, set_id, start_ns, end_ns, step, anomaly_ids):
+        if (not isinstance(anomaly_ids, list) or not 1 <= len(anomaly_ids) <= 500
+                or any(not isinstance(uid, str) or not 1 <= len(uid) <= 80 for uid in anomaly_ids)):
+            raise ValueError('Выберите от 1 до 500 записей об аномалиях.')
+        return self._start(store, set_id, start_ns, end_ns, step, mode='train', anomaly_ids=set(anomaly_ids))
+
+    def _start(self, store, set_id, start_ns, end_ns, step, *, mode, anomaly_ids=None):
         if (type(start_ns) is not int or type(end_ns) is not int or end_ns <= start_ns
                 or type(step) not in (int, float) or not math.isfinite(step) or step <= 0):
             raise ValueError('Некорректное окно или шаг расчёта.')
         workspace, revision = store.snapshot()
         item, plan, fingerprint = prepare_set(workspace, set_id)
+        layer = plan.get('second_layer')
+        if mode == 'train':
+            journal = workspace.get('anomaly_intervals', {})
+            if not layer or not anomaly_ids <= journal.keys():
+                raise ValueError('Проверьте настройки второго слоя и выбранные интервалы.')
+            intervals = sorted(journal.values(), key=lambda entry: (entry['start_ns'], entry['id']))
+            inputs = {feature['metric_id'] for feature in layer['inputs']}
+            plan['metrics'] = [{**metric, 'detectors': {}, 'peers': []} for metric in plan['metrics'] if metric['id'] in inputs]
+            source_ids = {metric['datasource_id'] for metric in plan['metrics']}
+            plan['sources'] = [source for source in plan['sources'] if source['id'] in source_ids]
         saved = store.load_set_result(set_id) if mode == 'saved' else None
         if mode == 'saved':
             if saved is None:
@@ -60,21 +80,33 @@ class SetRuntime:
                 return False
             if len(self.jobs) >= limit('SET_MAX_JOBS', 64) and key not in self.jobs:
                 raise ValueError('Очередь расчётов заполнена. Повторите запуск позже.')
-            state = {'running': True, 'error': None, 'progress': 'Запуск расчёта', 'started_at': now}
+            state = {'running': True, 'error': None, 'progress': 'Запуск расчёта', 'started_at': now,
+                     'bounds_ns': [start_ns, end_ns], 'mode': mode}
 
             def run():
                 def reader(source):
                     metrics = [m for m in plan['metrics'] if m['datasource_id'] == source.id]
                     if saved is not None:
                         return {m['id']: copy.deepcopy(saved['metrics'][m['id']]) for m in metrics}, 0
-                    return self.reader(source, start_ns, end_ns, metrics, step=step)
+                    data, skipped = self.reader(source, start_ns, end_ns, metrics, step=step)
+                    return {uid: metric for uid, metric in data.items() if metric['series']}, skipped
 
                 try:
-                    result = replay(WindowStore(plan), lambda message: state.update(progress=message), reader=reader)
+                    result = replay(
+                        WindowStore(plan), lambda message: state.update(progress=message), reader=reader,
+                        missing_message='В выбранном периоде нет данных для этой метрики.',
+                    )
                     errors = [m['name'] + ': ' + m['message'] for m in result['metrics'].values()
                               if m.get('status') == 'error']
                     if errors:
                         raise ValueError('; '.join(errors))
+                    if mode == 'train':
+                        state.update(progress='Обучаем второй слой')
+                        model = train(result, layer, intervals, anomaly_ids, (start_ns, end_ns))
+                        store.save_second_layer_model(set_id, model, expected_revision=revision)
+                        state.update(progress='Модель сохранена в PostgreSQL')
+                        return
+                    add_reaction(result, layer, set_id)
                     result.update(set_id=set_id, set_name=item['name'], revision=revision,
                                   bounds_ns=[start_ns, end_ns], step=step,
                                   configuration_fingerprint=fingerprint, input_signatures=input_signatures(plan),
